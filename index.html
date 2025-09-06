@@ -1,0 +1,158 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>119 모의 신고 연습</title>
+<style>
+  :root{ --red:#e30023; --gray:#6a6a6a; }
+  html,body{height:100%;margin:0}
+  body{background:#000;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .wrap{height:100%;display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box}
+  #btn{
+    width:100%; height:120px; max-width:560px;
+    background:var(--red); border:none; border-radius:16px; color:#fff;
+    font-size:22px; font-weight:700; letter-spacing:.5px;
+    box-shadow:0 0 0 0 rgba(227,0,35,.7);
+    cursor:pointer; transition:transform .08s ease, background .2s ease, box-shadow .2s ease;
+    animation:pulse 1.4s infinite;
+  }
+  #btn:active{ transform:scale(.98) }
+  #btn.rec{ background:var(--gray); animation:none; cursor:default }
+  @keyframes pulse{
+    0%{ box-shadow:0 0 0 0 rgba(227,0,35,.7) }
+    70%{ box-shadow:0 0 0 22px rgba(227,0,35,0) }
+    100%{ box-shadow:0 0 0 0 rgba(227,0,35,0) }
+  }
+  #status{position:absolute; bottom:10px; left:10px; right:10px; text-align:center; font-size:13px; opacity:.85; display:none}
+</style>
+
+<body>
+  <div class="wrap">
+    <button id="btn">🎤 눌러서 시작</button>
+  </div>
+  <div id="status"></div>
+
+<script>
+/* ===== 설정 ===== */
+// (옵션) 구글 시트 로깅: Apps Script 웹앱 /exec 주소. 없으면 빈 문자열 ""
+const LOGGER_URL = "";
+
+// 내 mp3(구글드라이브 “직접 링크”)
+const OK_MP3_URL  = "https://docs.google.com/uc?export=download&id=14cIpIuqyBPVPYbt26XBtzTBGQCmxHG9Q"; // 네출동
+const ERR_MP3_URL = "https://docs.google.com/uc?export=download&id=1JQS10PAegINdKxjsawytV5LF_nMOlegI"; // 답변오류시재생
+
+// 정답 키워드
+const KEYWORDS = ["불","화재","연기","불났","불이 나","타는 냄새"];
+
+// (선택) URL 파라미터로 반/아동/활동 전달 → 기록에 첨부
+// 예: https://.../index.html?class=무지개반&child=가명&activity=1차연습
+const params   = new URLSearchParams(location.search);
+const CLASS_ID = params.get("class")    || "";
+const CHILD_ID = params.get("child")    || "";
+const ACTIVITY = params.get("activity") || "1차연습";
+/* ============ */
+
+const btn = document.getElementById('btn');
+const statusEl = document.getElementById('status');
+
+let recog = null, recognizedOnce = false;
+let aOK = null, aERR = null;  // 오디오 객체
+
+function setStatus(msg, show=true){ statusEl.textContent=msg||""; statusEl.style.display = show? "block":"none"; }
+function hasKeyword(text){ const t=(text||"").toLowerCase(); return KEYWORDS.some(k=>t.includes(k.toLowerCase())); }
+function supportsSR(){ return !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
+
+// 오디오 준비 & 자동재생 프라임
+function prepareAudio(){
+  if (!aOK && OK_MP3_URL){ aOK = new Audio(OK_MP3_URL); aOK.preload="auto"; }
+  if (!aERR && ERR_MP3_URL){ aERR = new Audio(ERR_MP3_URL); aERR.preload="auto"; }
+}
+async function primeAutoplay(){
+  try{ if (aOK){ await aOK.play(); aOK.pause(); aOK.currentTime=0; } }catch(e){}
+  try{ if (aERR){ await aERR.play(); aERR.pause(); aERR.currentTime=0; } }catch(e){}
+}
+
+// 창/웹뷰 닫기 시도
+function autoClose(){
+  try{ window.close(); }catch(e){}
+  try{ parent.postMessage({type:"close"}, "*"); }catch(e){}
+  setTimeout(()=>{ try{ history.back(); }catch(e){} }, 120);
+  setTimeout(()=>{ btn.textContent="완료"; }, 400);
+}
+
+// 로깅
+async function sendLog(transcript, matched){
+  if (!LOGGER_URL) return;
+  try{
+    const fd = new FormData();
+    fd.append("transcript", transcript||"");
+    fd.append("matched", matched? "true":"false");
+    if (CLASS_ID) fd.append("class", CLASS_ID);
+    if (CHILD_ID) fd.append("child", CHILD_ID);
+    if (ACTIVITY) fd.append("activity", ACTIVITY);
+    // GitHub Pages → Apps Script CORS 회피: 응답은 안 읽고 전송만
+    await fetch(LOGGER_URL, { method:"POST", body:fd, mode:"no-cors" });
+  }catch(e){}
+}
+
+async function sayOK(){
+  if (!aOK){ setStatus("정답이지만 OK_MP3_URL이 비어있습니다.", true); return; }
+  return new Promise((resolve)=>{
+    aOK.onended = ()=>{ autoClose(); resolve(); };
+    aOK.onerror = ()=>{ setStatus("정답 음성 재생 실패(링크/권한 확인)", true); resolve(); };
+    aOK.currentTime = 0;
+    aOK.play().catch(()=>{ setStatus("정답 음성 자동재생 차단 → 버튼을 다시 눌러 주세요.", true); resolve(); });
+  });
+}
+async function sayERR(){
+  if (!aERR){
+    btn.classList.remove('rec'); btn.textContent="🎤 다시 시작";
+    setStatus("다시 또박또박 말해볼까요? (불/화재/연기… 포함)", true);
+    return;
+  }
+  return new Promise((resolve)=>{
+    aERR.onended = ()=>{ btn.classList.remove('rec'); btn.textContent="🎤 다시 시작"; setStatus("다시 시도해요!", true); resolve(); };
+    aERR.onerror = ()=>{ btn.classList.remove('rec'); btn.textContent="🎤 다시 시작"; setStatus("오답 음성 재생 실패(링크/권한 확인)", true); resolve(); };
+    aERR.currentTime = 0;
+    aERR.play().catch(()=>{ btn.classList.remove('rec'); btn.textContent="🎤 다시 시작"; setStatus("오답 음성 자동재생 차단 → 버튼을 다시 눌러 주세요.", true); resolve(); });
+  });
+}
+
+// 음성 인식
+function startRec(){
+  if (!supportsSR()){ setStatus("이 기기는 음성인식을 지원하지 않아요. (크롬/안드 권장)"); return; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  recog = new SR();
+  recog.lang = "ko-KR"; recog.interimResults = false; recog.maxAlternatives = 1;
+
+  recog.onstart = ()=>{ btn.classList.add('rec'); btn.textContent="인식 중…"; setStatus("", false); };
+  recog.onerror = (e)=>{ setStatus("인식 오류: "+e.error, true); btn.classList.remove('rec'); btn.textContent="🎤 다시 시작"; };
+  recog.onend   = ()=>{ if(!recognizedOnce){ btn.classList.remove('rec'); btn.textContent="🎤 다시 시작"; } };
+
+  recog.onresult = async (ev)=>{
+    recognizedOnce = true;
+    const text = Array.from(ev.results).map(r=>r[0].transcript).join(" ").trim();
+    const matched = hasKeyword(text);
+
+    // 1) 기록
+    sendLog(text, matched);
+
+    // 2) 피드백 재생
+    if (matched) await sayOK();
+    else         await sayERR();
+
+    // 3) 종료
+    try{ recog.stop(); }catch(e){}
+    recognizedOnce = false;
+  };
+
+  try{ recog.start(); }
+  catch(e){ setStatus("시작 실패: 권한/정책 문제일 수 있어요. 다시 눌러보세요.", true); btn.classList.remove('rec'); btn.textContent="🎤 다시 시작"; }
+}
+
+// 클릭 → 오디오 준비/프라임 → 인식 시작
+btn.addEventListener('click', async ()=>{
+  prepareAudio();
+  await primeAutoplay();
+  startRec();
+});
+</script>
+</body>
